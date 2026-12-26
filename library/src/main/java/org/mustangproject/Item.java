@@ -50,6 +50,7 @@ public class Item implements IZUGFeRDExportableItem {
 	protected String parentLineID;
 	protected String lineStatusReasonCode;
  	protected TradeParty lineSeller;
+	protected TradeParty lineShipTo;
 	protected ReferencedDocument despatchAdviceReferencedDocument;
 	protected ReferencedDocument deliveryNoteReferencedDocument;
 
@@ -100,6 +101,11 @@ public class Item implements IZUGFeRDExportableItem {
 			icnm.getAsNodeMap("ClassifiedTaxCategory")
 				.flatMap(m -> m.getAsBigDecimal("Percent"))
 				.ifPresent(product::setVATPercent);
+			icnm.getAsNodeMap("ClassifiedTaxCategory")
+				.flatMap(m -> m.getAsString("ID"))
+				.map(String::trim)
+				.filter(code -> !code.isEmpty())
+				.ifPresent(product::setTaxCategoryCode);
 
 
 
@@ -213,6 +219,9 @@ public class Item implements IZUGFeRDExportableItem {
 						String basisAmountString = gpptpAtacNodes.getAsStringOrNull("BasisAmount");
 						String reason = gpptpAtacNodes.getAsStringOrNull("Reason");
 						String reasonCode = gpptpAtacNodes.getAsStringOrNull("ReasonCode");
+						if (amountString == null && percentString == null) {
+							return;
+						}
 						Allowance allowance = new Allowance();
 						Charge charge = new Charge();
 						if (amountString != null) {
@@ -238,10 +247,14 @@ public class Item implements IZUGFeRDExportableItem {
 
 						if (isChargeString.equalsIgnoreCase("false")) {
 							product.addAllowance(allowance);
-							setPrice(getPrice().add(allowance.getTotalAmount()));
+							if (allowance.getTotalAmount() != null) {
+								setPrice(getPrice().add(allowance.getTotalAmount()));
+							}
 						} else {
 							product.addCharge(charge);
-							setPrice(getPrice().subtract(charge.getTotalAmount()));
+							if (charge.getTotalAmount() != null) {
+								setPrice(getPrice().subtract(charge.getTotalAmount()));
+							}
 						}
 					})));
 			icnm.getAllNodes("AdditionalReferencedDocument").map(ReferencedDocument::fromNode).forEach(this::addReferencedDocument);
@@ -260,6 +273,17 @@ public class Item implements IZUGFeRDExportableItem {
 				}
 			});
 
+		itemMap.getAsNodeMap("SpecifiedLineTradeDelivery").flatMap(icnm -> icnm.getNode("ShipToTradeParty")).ifPresent(shipTo -> setLineShipTo(new TradeParty(new NodeList() {
+			@Override
+			public Node item(int index) {
+				return index == 0 ? shipTo : null;
+			}
+
+			@Override
+			public int getLength() {
+				return 1;
+			}
+		})));
 		itemMap.getAsNodeMap("SpecifiedLineTradeDelivery").flatMap(icnm -> icnm.getNode("DespatchAdviceReferencedDocument")).map(ReferencedDocument::fromNode).ifPresent(this::setDespatchAdviceReferencedDocument);
 		itemMap.getAsNodeMap("SpecifiedLineTradeDelivery").flatMap(icnm -> icnm.getNode("DeliveryNoteReferencedDocument")).map(ReferencedDocument::fromNode).ifPresent(this::setDeliveryNoteReferencedDocument);
 /*
@@ -445,21 +469,26 @@ public class Item implements IZUGFeRDExportableItem {
 		if (taxNodes.getLength() != 0) {
 			for (int i = 0; i < taxNodes.getLength(); i++) {
 				final Node taxNode = taxNodes.item(i);
-				if (!taxNode.getLocalName().equals("ApplicableTradeTax")) {
+				// CII: ApplicableTradeTax, UBL: TaxSubtotal/TaxCategory
+				boolean isUBL = taxNode.getLocalName().equals("TaxCategory");
+				if (!isUBL && !taxNode.getLocalName().equals("ApplicableTradeTax")) {
 					continue;
 				}
 				NodeList taxChilds = taxNode.getChildNodes();
 				NodeMap taxChildMap = new NodeMap(taxChilds);
-				String taxCategoryCode = taxChildMap.getAsStringOrNull("CategoryCode");
-				BigDecimal rateApplicablePercent = taxChildMap.getAsBigDecimal("RateApplicablePercent", "ApplicablePercent").orElse(null);
+				String taxCategoryCode = taxChildMap.getAsStringOrNull(isUBL ? "ID" : "CategoryCode");
+				if (taxCategoryCode != null) {
+					taxCategoryCode = taxCategoryCode.trim();
+				}
+				BigDecimal rateApplicablePercent = taxChildMap.getAsBigDecimal("RateApplicablePercent", "ApplicablePercent", "Percent").orElse(null);
 
 				if (taxCategoryCode != null && rateApplicablePercent != null && taxCategoryCode.equals(this.product.taxCategoryCode) && (this.product.getVATPercent() == null || rateApplicablePercent.compareTo(this.product.getVATPercent()) == 0)) {
 					// If product Exempt not already set (i.e. by per line-item exempt fields, set it from VAT Breakdown
 					if (this.product.getTaxExemptionReason() == null) {
-						this.product.setTaxExemptionReason(taxChildMap.getAsStringOrNull("ExemptionReason"));
+						this.product.setTaxExemptionReason(taxChildMap.getAsStringOrNull(isUBL ? "TaxExemptionReason" : "ExemptionReason"));
 					}
 					if (this.product.getTaxExemptionReasonCode() == null) {
-						this.product.setTaxExemptionReasonCode(taxChildMap.getAsStringOrNull("ExemptionReasonCode"));
+						this.product.setTaxExemptionReasonCode(taxChildMap.getAsStringOrNull(isUBL ? "TaxExemptionReasonCode" : "ExemptionReasonCode"));
 					}
 					break;
 				}
@@ -958,6 +987,16 @@ public class Item implements IZUGFeRDExportableItem {
 	@Override
 	public TradeParty getLineSeller() {
 		return this.lineSeller;
+	}
+
+	public Item setLineShipTo(TradeParty shipTo) {
+		this.lineShipTo = shipTo;
+		return this;
+	}
+
+	@Override
+	public TradeParty getLineShipTo() {
+		return this.lineShipTo;
 	}
 
 	/**

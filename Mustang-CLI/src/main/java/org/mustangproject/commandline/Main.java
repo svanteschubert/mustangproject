@@ -786,6 +786,20 @@ public class Main {
 				throw new Exception(String.format("Unknown version '%i'", zfIntVersion));
 			}
 
+			byte[] xmlContent = Files.readAllBytes(Paths.get(xmlName));
+			if (format.equals("zf") && zfIntVersion == 2 || format.equals("fx")) {
+				// The XMP fx:ConformanceLevel has to match the profile of the embedded XML
+				// (Factur-X BR-HYBRID-15), so the guideline ID (BT-24) in the XML wins over --profile.
+				Profile xmlProfile = getProfileOfXML(standard, xmlContent);
+				if (xmlProfile != null && !xmlProfile.getName().equals(zfConformanceLevelProfile.getName())) {
+					System.err.println("Warning: the XML declares the profile " + xmlProfile.getName()
+						+ " (" + xmlProfile.getID() + "), but " + zfConformanceLevelProfile.getName()
+						+ " was requested. Using " + xmlProfile.getName()
+						+ " so that the PDF metadata matches the embedded XML.");
+					zfConformanceLevelProfile = xmlProfile;
+				}
+			}
+
 			// All params are good! continue...
 			if (format.equals("ox")) {
 				ze = new OXExporterFromA1();
@@ -815,6 +829,14 @@ public class Main {
 					.setCreator(System.getProperty("user.name")).setProfile(zfConformanceLevelProfile);
 
 			if (format.equals("zf")) {
+				if (zfIntVersion == 2) {
+					// Since ZUGFeRD 2.1, ZUGFeRD 2 uses the Factur-X conventions for the hybrid PDF
+					// (factur-x.xml, XMP prefix fx, fx:Version 1.0, Factur-X BR-HYBRID-04/05/08/10/13).
+					// --format zf --version 2 deliberately keeps the ZUGFeRD 2.0 conventions.
+					System.err.println("Warning: --format zf --version 2 creates a ZUGFeRD 2.0 file"
+						+ " (zugferd-invoice.xml)."
+						+ " For ZUGFeRD 2.x please use --format fx --version 1 (Factur-X 1.x).");
+				}
 				ze.disableFacturX();
 			}
 
@@ -823,7 +845,7 @@ public class Main {
 						attachment.getRelation());
 			}
 
-			ze.setXML(Files.readAllBytes(Paths.get(xmlName)));
+			ze.setXML(xmlContent);
 
 			ze.export(outName);
 			System.out.println("Written to " + outName);
@@ -838,6 +860,33 @@ public class Main {
 				ze.close();
 			}
 		}
+	}
+
+	/**
+	 * Finds the ZUGFeRD 2 / Factur-X profile that the guideline ID (BT-24) of a CII invoice declares.
+	 *
+	 * @param standard the standard whose profiles are searched
+	 * @param xml the CII invoice
+	 * @return the declared profile, or null if the XML declares none that is known
+	 */
+	static Profile getProfileOfXML(EStandard standard, byte[] xml) {
+		java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
+			"GuidelineSpecifiedDocumentContextParameter>\\s*<(?:\\w+:)?ID>\\s*([^<\\s]+)\\s*</")
+			.matcher(new String(xml, StandardCharsets.UTF_8));
+		if (!matcher.find()) {
+			return null;
+		}
+		String guideline = matcher.group(1);
+		if (guideline.contains("urn:xeinkauf.de:kosit:xrechnung")) {
+			return Profiles.getByName(standard, "XRECHNUNG", 2);
+		}
+		for (String name : new String[]{"MINIMUM", "BASICWL", "BASIC", "EN16931", "EXTENDED", "EXTENDED-CTC-FR"}) {
+			Profile profile = Profiles.getByName(standard, name, 2);
+			if (profile != null && guideline.equals(profile.getID())) {
+				return profile;
+			}
+		}
+		return null;
 	}
 
 	private static void performMetrics(String directoryName, boolean filesFromStdIn, boolean ignoreFileExt)
